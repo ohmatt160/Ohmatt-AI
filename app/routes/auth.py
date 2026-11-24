@@ -170,6 +170,37 @@ def _store_resend_timestamp(user: User, key: str) -> None:
     user.preferences = preferences
 
 
+def send_email_verification(db: Session, user: User, *, enforce_cooldown: bool = True) -> None:
+    if enforce_cooldown:
+        wait_seconds = _resend_cooldown_remaining(user, "verification_email_last_sent_at", 60)
+        if wait_seconds:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {wait_seconds} seconds before requesting another verification email.",
+                headers={"Retry-After": str(wait_seconds)},
+            )
+
+    token = generate_token(user.email)
+    verify_url = f"{settings.FRONTEND_URL.rstrip('/')}/verify?{urlencode({'token': token})}"
+    _store_resend_timestamp(user, "verification_email_last_sent_at")
+    db.commit()
+
+    delivered = deliver_auth_email(
+        db,
+        user,
+        purpose="email-verification",
+        subject="Verify your Ohmatt account",
+        body=f"Welcome to Ohmatt.\n\nVerify your email here: {verify_url}",
+        idempotency_key=f"user:{user.id}:email-verification:{hashlib.sha256(token.encode()).hexdigest()[:16]}",
+    )
+    if not delivered:
+        logger.error("Email verification delivery failed user_id=%s", user.id)
+        raise HTTPException(
+            status_code=503,
+            detail="We could not send your verification email. Please try again later.",
+        )
+
+
 def send_login_challenge(db: Session, user: User, *, enforce_cooldown: bool = False) -> None:
     if enforce_cooldown:
         wait_seconds = _resend_cooldown_remaining(user, "login_challenge_last_sent_at")
@@ -490,6 +521,20 @@ def login_user(data: LoginRequest, request: Request, response: Response, db: Ses
     user = UserService.authenticate_user(db, data.username, data.password)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    if settings.EMAIL_VERIFICATION_REQUIRED and not user.is_verified:
+        try:
+            send_email_verification(db, user)
+        except HTTPException as error:
+            if error.status_code != 429:
+                raise
+            raise HTTPException(
+                status_code=403,
+                detail=f"Verify your email before signing in. A verification email was sent recently. {error.detail}",
+            ) from error
+        raise HTTPException(
+            status_code=403,
+            detail="Verify your email before signing in. We sent a verification link; check your inbox and spam folder.",
+        )
     verify_login_challenge(db, user, request, data.two_factor_code)
     access_token = create_access_token(data={"sub": user.email}, expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
     create_user_session(db, user, access_token, request)
@@ -513,25 +558,7 @@ def resend_login_email(data: LoginEmailResendRequest, request: Request, db: Sess
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     if not user.is_verified and settings.EMAIL_VERIFICATION_REQUIRED:
-        wait_seconds = _resend_cooldown_remaining(user, "verification_email_last_sent_at", 60)
-        if wait_seconds:
-            raise HTTPException(
-                status_code=429,
-                detail=f"Please wait {wait_seconds} seconds before requesting another verification email.",
-                headers={"Retry-After": str(wait_seconds)},
-            )
-        token = generate_token(user.email)
-        verify_url = f"{settings.FRONTEND_URL.rstrip('/')}/verify?{urlencode({'token': token})}"
-        _store_resend_timestamp(user, "verification_email_last_sent_at")
-        delivered = send_plain_email(
-            user.email,
-            "Verify your Ohmatt account",
-            f"Verify your email here: {verify_url}",
-        )
-        db.commit()
-        if not delivered:
-            logger.error("Email verification delivery failed user_id=%s", user.id)
-            raise HTTPException(status_code=503, detail="Verification email could not be sent. Please try again later.")
+        send_email_verification(db, user)
         return {"kind": "email_verification", "message": "Verification email sent. Check your inbox and spam folder."}
 
     if not login_challenge_required(db, user, request):
