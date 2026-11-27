@@ -61,6 +61,16 @@ EMAIL_VERIFICATION_REQUIRED=true
 
 `BREVO_FROM_EMAIL` must be a verified sender in Brevo. When `BREVO_API_KEY` is set, the app uses Brevo for auth emails; a Brevo delivery failure is reported instead of silently falling back to another provider. SendGrid settings remain supported when Brevo is not configured. For a closed beta without email delivery, you can temporarily set `PASSWORD_RESET_LINK_RESPONSE_ENABLED=true`; the API will return the reset link to the frontend after the user requests it. Turn it off before a public launch.
 
+Optional browser push reminders for uncertain transaction categories require a VAPID key pair in Hugging Face Space secrets:
+
+```env
+WEB_PUSH_VAPID_PUBLIC_KEY=your-url-safe-base64-public-key
+WEB_PUSH_VAPID_PRIVATE_KEY=your-private-key
+WEB_PUSH_VAPID_SUBJECT=mailto:security@ohmatt.com
+```
+
+Generate and store the key pair securely; never commit the private key or expose it to the frontend. The app exposes only the public key to authenticated users. Push is opt-in per browser, sends generic copy without transaction details, and is rate-limited to one reminder per user per 24 hours after a bank sync. If these secrets are absent, category review remains available in-app and push permission is not requested.
+
 If email verification must be paused temporarily, set `EMAIL_VERIFICATION_REQUIRED=false` in the Hugging Face Space secrets. New accounts will be marked verified and registration will not send a verification email. This does not disable login 2FA or risk-based sign-in codes; those remain separate protections and still require working email delivery. Restore `true` after the email provider is ready.
 
 Health check:

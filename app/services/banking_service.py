@@ -12,6 +12,7 @@ from app.models.bank_transaction import BankTransaction
 from app.models.bank_provider import BankProvider
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.services.merchant_category_service import load_user_merchant_rules, normalize_merchant_key, normalize_provider_category
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,11 @@ class BankingService:
             end_date,
             account_ids if account_ids else None
         )
+        merchant_rules = load_user_merchant_rules(
+            db,
+            user_id,
+            [txn.get("merchant_name") or txn.get("name") or "" for txn in transactions_data],
+        )
 
         # Create transaction objects
         synced_transactions = []
@@ -195,8 +201,16 @@ class BankingService:
             if existing_transaction:
                 continue  # Skip existing transaction
 
-            # Categorize transaction using AI
-            category, confidence = self.ai_service.categorize_transaction(txn_data.get('name', ''))
+            merchant_name = txn_data.get("merchant_name")
+            merchant_key = normalize_merchant_key(merchant_name or txn_data.get("name"))
+            if merchant_key in merchant_rules:
+                category, confidence, category_source = merchant_rules[merchant_key], 1.0, "user_rule"
+            elif (provider_category := normalize_provider_category(txn_data.get("category"))):
+                category, confidence, category_source = provider_category, 0.85, "provider"
+            else:
+                category, confidence, category_source = self.ai_service.categorize_transaction_with_source(
+                    txn_data.get("name", "")
+                )
 
             # Find the bank account for this transaction
             bank_account = None
@@ -222,6 +236,7 @@ class BankingService:
                 description=txn_data['name'],
                 merchant_name=txn_data.get('merchant_name'),
                 category=category,
+                category_source=category_source,
                 pending=txn_data.get('pending', False)
             )
 

@@ -21,3 +21,4 @@ itsdangerous==2.1.2
 pandas==2.2.3
 scipy==1.15.3
 redis==5.0.8
+pywebpush==2.0.3

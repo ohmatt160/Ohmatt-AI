@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 import hashlib
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel
@@ -15,6 +15,10 @@ from app.models.bank_account import BankAccount
 from app.models.bank_connection import BankConnection
 from app.models.bank_provider import BankProvider
 from app.models.transaction import Transaction
+from app.models.web_push_subscription import WebPushSubscription
+from app.services.merchant_category_service import CATEGORY_REVIEW_THRESHOLD, load_user_merchant_rules, normalize_merchant_key, normalize_provider_category
+from app.services.web_push_service import send_category_review_notification, web_push_enabled
+from app.services.ai_service import ai_service
 from app.schemas.bank import (
     BankAccountVerificationRequest,
     BankDisconnectRequest,
@@ -300,13 +304,21 @@ def sync_provider_transactions(
         ).all()
     } if normalized else {}
 
+    merchant_values = [
+        str(item.get("merchant_name") or item.get("description") or item.get("name") or "")
+        for _transaction_id, _transaction_date, item in normalized
+    ]
+    merchant_rules = load_user_merchant_rules(db, current_user.id, merchant_values)
+
     changed = 0
+    new_review_count = 0
     sole_account = accounts[0] if len(accounts) == 1 else None
     for transaction_id, transaction_date, item in normalized:
         account = account_by_provider_id.get(str(item.get("account_id"))) or sole_account
         if account is None:
             continue
         transaction = existing.get(transaction_id)
+        is_new = transaction is None
         if transaction is None:
             transaction = Transaction(
                 user_id=current_user.id,
@@ -321,12 +333,33 @@ def sync_provider_transactions(
         transaction.description = str(item.get("description") or item.get("name") or "Bank transaction")[:500]
         transaction.merchant_name = str(item.get("merchant_name") or "")[:200] or None
         if not transaction.user_category:
-            transaction.category = str(item.get("category") or "Uncategorized")[:100]
+            merchant_key = normalize_merchant_key(transaction.merchant_name or transaction.description)
+            if merchant_key in merchant_rules:
+                transaction.category = merchant_rules[merchant_key]
+                transaction.ml_confidence = 1.0
+                transaction.category_source = "user_rule"
+            elif (provider_category := normalize_provider_category(item.get("category"))):
+                transaction.category = provider_category
+                transaction.ml_confidence = 0.85
+                transaction.category_source = "provider"
+            else:
+                category, confidence, source = ai_service.categorize_transaction_with_source(
+                    transaction.description
+                )
+                transaction.category = category
+                transaction.ml_confidence = confidence
+                transaction.category_source = source
+            if is_new and (
+                transaction.ml_confidence is None
+                or transaction.ml_confidence < CATEGORY_REVIEW_THRESHOLD
+                or transaction.category in (None, "Other", "Uncategorized")
+            ):
+                new_review_count += 1
         transaction.pending = bool(item.get("pending", False))
         changed += 1
 
     db.commit()
-    return changed
+    return changed, new_review_count
 
 
 def serialize_connection(connection: BankConnection):
@@ -565,7 +598,7 @@ def exchange_bank_token(
     try:
         accounts_data = provider_client.get_accounts(access_token)
         synced_accounts = upsert_provider_accounts(db, current_user, connection, accounts_data)
-        transaction_count = sync_provider_transactions(
+        transaction_count, _new_review_count = sync_provider_transactions(
             db,
             current_user,
             connection,
@@ -743,6 +776,7 @@ def disconnect_bank(
 @router.post("/connections/{connection_id}/sync")
 def sync_connection(
     connection_id: int,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -762,7 +796,7 @@ def sync_connection(
     try:
         accounts_data = provider_client.get_accounts(connection.access_token)
         synced_accounts = upsert_provider_accounts(db, current_user, connection, accounts_data)
-        transaction_count = sync_provider_transactions(
+        transaction_count, new_review_count = sync_provider_transactions(
             db,
             current_user,
             connection,
@@ -774,6 +808,25 @@ def sync_connection(
     connection.last_sync = datetime.utcnow()
     db.commit()
     db.refresh(connection)
+    preferences = dict(current_user.preferences or {})
+    if new_review_count > 0 and preferences.get("transaction_review_push") and web_push_enabled():
+        unresolved = db.query(Transaction.id).filter(
+            Transaction.user_id == current_user.id,
+            Transaction.user_category.is_(None),
+            (Transaction.ml_confidence < CATEGORY_REVIEW_THRESHOLD) | (Transaction.ml_confidence.is_(None)) | (Transaction.category.in_(("Other", "Uncategorized"))) | (Transaction.category.is_(None)),
+        ).limit(1).first()
+        last_sent = preferences.get("last_transaction_review_push_at")
+        try:
+            last_sent_at = datetime.fromisoformat(last_sent) if last_sent else None
+        except (TypeError, ValueError):
+            last_sent_at = None
+        if unresolved and (not last_sent_at or datetime.utcnow() - last_sent_at >= timedelta(hours=24)):
+            has_subscriptions = db.query(WebPushSubscription.id).filter_by(user_id=current_user.id).limit(1).first()
+            if has_subscriptions:
+                background_tasks.add_task(send_category_review_notification, current_user.id)
+                preferences["last_transaction_review_push_at"] = datetime.utcnow().isoformat()
+                current_user.preferences = preferences
+                db.commit()
     return {**serialize_connection(connection), "transactions_synced": transaction_count}
 
 

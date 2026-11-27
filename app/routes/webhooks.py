@@ -54,7 +54,7 @@ async def flutterwave_webhook(request: Request, db: Session = Depends(get_db)):
                     return {"status": "ok"}
                 description = data.get("narration", "Flutterwave payment")
                 amount = data.get("amount", 0)
-                category, confidence = ai_service.categorize_transaction(description)
+                category, confidence, category_source = ai_service.categorize_transaction_with_source(description)
 
                 transaction = Transaction(
                     user_id=user.id,
@@ -64,6 +64,7 @@ async def flutterwave_webhook(request: Request, db: Session = Depends(get_db)):
                     datetime=datetime.utcnow(),
                     category=category,
                     ml_confidence=confidence,
+                    category_source=category_source,
                     transaction_id=transaction_id,
                     currency=data.get("currency") or user_currency(user),
                     pending=False
@@ -111,7 +112,7 @@ async def paystack_webhook(request: Request, db: Session = Depends(get_db)):
                     return {"status": "ok"}
                 description = data.get("metadata", {}).get("description", "Paystack payment")
                 amount = data.get("amount", 0) / 100  # Paystack uses kobo
-                category, confidence = ai_service.categorize_transaction(description)
+                category, confidence, category_source = ai_service.categorize_transaction_with_source(description)
 
                 transaction = Transaction(
                     user_id=user.id,
@@ -121,6 +122,7 @@ async def paystack_webhook(request: Request, db: Session = Depends(get_db)):
                     datetime=datetime.utcnow(),
                     category=category,
                     ml_confidence=confidence,
+                    category_source=category_source,
                     transaction_id=transaction_id,
                     currency=data.get("currency") or user_currency(user),
                     pending=False

@@ -762,6 +762,8 @@ def delete_own_account(
     from app.models.messages import Messages
     from app.models.ai_memory import AIPersonalMemory
     from app.models.transaction import Transaction
+    from app.models.merchant_category_rule import MerchantCategoryRule
+    from app.models.web_push_subscription import WebPushSubscription
 
     db.query(TransactionReceipt).filter_by(user_id=current_user.id).delete()
     db.query(Budget).filter_by(user_id=current_user.id).delete()
@@ -771,6 +773,8 @@ def delete_own_account(
     db.query(AIPersonalMemory).filter_by(user_id=current_user.id).delete()
     db.query(Messages).filter((Messages.sender_id == current_user.id) | (Messages.receiver_id == current_user.id)).delete(synchronize_session=False)
     db.query(Transaction).filter_by(user_id=current_user.id).delete()
+    db.query(MerchantCategoryRule).filter_by(user_id=current_user.id).delete()
+    db.query(WebPushSubscription).filter_by(user_id=current_user.id).delete()
     db.query(BankTransaction).filter_by(user_id=current_user.id).delete()
     db.query(BankAccount).filter_by(user_id=current_user.id).delete()
     db.query(BankConnection).filter_by(user_id=current_user.id).delete()

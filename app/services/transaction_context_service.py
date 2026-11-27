@@ -104,6 +104,30 @@ class TransactionContextService:
             .order_by(func.count(Transaction.id).desc())
             .all()
         )
+        evidence_source = case(
+            (Transaction.user_category.isnot(None), "user"),
+            else_=func.coalesce(Transaction.category_source, "legacy"),
+        )
+        evidence_rows = (
+            db.query(evidence_source, func.count(Transaction.id))
+            .filter(*scope_filter)
+            .group_by(evidence_source)
+            .all()
+        )
+        category_evidence_rows = (
+            db.query(
+                func.coalesce(Transaction.user_category, Transaction.category, "Uncategorized"),
+                evidence_source,
+                func.count(Transaction.id),
+                func.coalesce(func.sum(Transaction.amount), 0),
+            )
+            .filter(*scope_filter)
+            .group_by(
+                func.coalesce(Transaction.user_category, Transaction.category, "Uncategorized"),
+                evidence_source,
+            )
+            .all()
+        )
 
         details = cls._relevant_details(db, user_id, message, start=start, end=end)
         lines = [
@@ -113,7 +137,29 @@ class TransactionContextService:
             f"Expenses in this period: {format_currency(float(expenses or 0), currency)}.",
             f"Income in this period: {format_currency(float(income or 0), currency)}.",
             "Complete category aggregates for this period (every matching transaction contributes):",
+            "Category totals by evidence source; these are complete amounts, but inferred labels are not verified purchase intent:",
+            "Category evidence counts (categories classify payment records; they do not prove the exact goods or service purchased):",
         ]
+        evidence_labels = {
+            "user": "user-confirmed",
+            "user_rule": "matched to this user's merchant rule",
+            "provider": "provider-supplied category",
+            "descriptor_rule": "estimated from the transaction description",
+            "model": "estimated by a classifier",
+            "uncertain": "uncertain / low-confidence",
+            "legacy": "source not recorded",
+        }
+        lines.extend(
+            f"- {category}: {source_count} transactions, net "
+            f"{format_currency(float(net_amount or 0), currency)}, "
+            f"{evidence_labels.get(source or 'legacy', 'source not recorded')}"
+            for category, source, source_count, net_amount in category_evidence_rows
+        )
+        lines.append("Classification evidence counts for the full period:")
+        lines.extend(
+            f"- {evidence_labels.get(source or 'legacy', 'source not recorded')}: {source_count} transactions"
+            for source, source_count in evidence_rows
+        )
         if compare_months:
             previous_start = start
             current_start = end.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -166,6 +212,11 @@ class TransactionContextService:
             Transaction.amount,
             Transaction.user_category,
             Transaction.category,
+            case(
+                (Transaction.user_category.isnot(None), "user"),
+                else_=func.coalesce(Transaction.category_source, "legacy"),
+            ),
+            Transaction.ml_confidence,
         )
         base = db.query(*columns).filter(Transaction.user_id == user_id)
         if start is not None:
@@ -205,8 +256,9 @@ class TransactionContextService:
             f"- id={row_id}; date={date.isoformat() if date else 'unknown'}; "
             f"description={description or 'Unavailable'}; "
             f"amount={format_currency(float(amount or 0), currency)}; "
-            f"category={user_category or category or 'Uncategorized'}"
-            for row_id, date, description, amount, user_category, category in rows
+            f"category={user_category or category or 'Uncategorized'}; "
+            f"category_evidence={source or 'legacy'}; confidence={float(confidence or 0):.2f}"
+            for row_id, date, description, amount, user_category, category, source, confidence in rows
         ]
 
 

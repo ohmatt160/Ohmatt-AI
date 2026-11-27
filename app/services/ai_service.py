@@ -45,14 +45,18 @@ class AIService:
         self.service_dir = service_dir
 
     def categorize_transaction(self, description: str) -> Tuple[str, float]:
+        category, confidence, _source = self.categorize_transaction_with_source(description)
+        return category, confidence
+
+    def categorize_transaction_with_source(self, description: str) -> Tuple[str, float, str]:
         if not description:
-            return "Uncategorized", 0.0
+            return "Uncategorized", 0.0, "uncertain"
         normalized = re.sub(r"[^a-z0-9]+", " ", description.lower()).strip()
         # Merchant and descriptor rules provide predictable behavior even when
         # no trained artifact is deployed or model confidence is low.
         for category, terms in CATEGORY_KEYWORDS.items():
             if any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in terms):
-                return category, 0.85
+                return category, 0.85, "descriptor_rule"
         if self.vectorizer is not None and self.clf is not None:
             try:
                 X = self.vectorizer.transform([description])
@@ -63,16 +67,16 @@ class AIService:
                     confidence = float(proba[top_indices[0]])
                     predicted = str(classes[top_indices[0]]).strip()
                     if confidence >= 0.35 and predicted and predicted.lower() != "uncategorized":
-                        return predicted, confidence
+                        return predicted, confidence, "model"
                 else:
                     category = str(self.clf.predict(X)[0]).strip()
                     if category and category.lower() != "uncategorized":
-                        return category, 1.0
+                        return category, 1.0, "model"
             except Exception:
                 logger.exception("Transaction categorization model failed")
         # Keep unknown merchants visible in reports without claiming a confident
         # semantic category. The low score makes the classification auditable.
-        return "Other", 0.15
+        return "Other", 0.15, "uncertain"
 
     def analyze_spending(
         self,

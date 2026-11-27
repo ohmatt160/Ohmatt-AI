@@ -26,7 +26,9 @@ class TransactionService:
             user_id: int,
             bank_account_id: int
     ) -> Transaction:
-        category, confidence = self.categorize_transaction(plaid_transaction.get('name', ''))
+        category, confidence, source = self.ai_service.categorize_transaction_with_source(
+            plaid_transaction.get('name', '')
+        )
 
         transaction = Transaction(
             amount=plaid_transaction.get('amount', 0.0),
@@ -40,6 +42,7 @@ class TransactionService:
             description=plaid_transaction.get('name'),
             merchant_name=plaid_transaction.get('merchant_name'),
             category=category,
+            category_source=source,
             pending=plaid_transaction.get('pending', False)
         )
 

@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     SENDGRID_FROM_EMAIL: str = Field(default="", env="SENDGRID_FROM_EMAIL")
     SENDGRID_FROM_NAME: str = Field(default="Ohmatt", env="SENDGRID_FROM_NAME")
     SENDGRID_API_URL: str = Field(default="https://api.sendgrid.com/v3/mail/send", env="SENDGRID_API_URL")
+    WEB_PUSH_VAPID_PUBLIC_KEY: str = Field(default="", env="WEB_PUSH_VAPID_PUBLIC_KEY")
+    WEB_PUSH_VAPID_PRIVATE_KEY: str = Field(default="", env="WEB_PUSH_VAPID_PRIVATE_KEY")
+    WEB_PUSH_VAPID_SUBJECT: str = Field(default="mailto:security@ohmatt.com", env="WEB_PUSH_VAPID_SUBJECT")
 
     # Server-to-server sibling integration. These values must never be exposed
     # through Vite, Flutter, public runtime configuration, or API responses.

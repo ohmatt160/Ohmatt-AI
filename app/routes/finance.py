@@ -60,6 +60,9 @@ def serialize_transaction(t: Transaction) -> dict:
         "amount": t.amount,
         "date": t.date.isoformat() if t.date else None,
         "category": t.category,
+        "user_category": t.user_category,
+        "category_source": "user" if t.user_category else t.category_source,
+        "ml_confidence": t.ml_confidence,
         "currency": t.currency or "USD",
         "pending": bool(t.pending),
         "merchant_name": t.merchant_name,
@@ -90,6 +93,7 @@ def serialize_dashboard_connection(connection: BankConnection) -> dict:
         "provider_id": connection.provider_id,
         "institution_name": connection.institution_name,
         "is_active": bool(connection.is_active),
+        "sync_supported": bool(connection.access_token),
         "last_sync": connection.last_sync.isoformat() if connection.last_sync else None,
         "created_at": connection.created_at.isoformat() if connection.created_at else None,
     }
@@ -443,7 +447,7 @@ def dashboard_metrics(current_user: User = Depends(get_current_user), db: Sessio
         for current, available, subtype in account_balances
         if subtype == "verified" or (current is None and available is None)
     )
-    balance_complete = unavailable_balance_count == 0
+    balance_complete = bool(accounts) and unavailable_balance_count == 0
     total_balance = (
         sum(
             float(current if current is not None else available)

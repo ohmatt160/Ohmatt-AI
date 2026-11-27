@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Float, DateTime, String, Boolean, ForeignKey, Index
+from sqlalchemy import Column, Integer, Float, DateTime, String, Boolean, ForeignKey, Index, text
 from sqlalchemy.orm import relationship
 from app.extensions import Base
 
@@ -9,6 +9,7 @@ class Transaction(Base):
         Index("ix_transactions_user_date", "user_id", "date"),
         Index("ix_transactions_user_category_date", "user_id", "category", "date"),
         Index("ix_transactions_user_account_date", "user_id", "account_id", "date"),
+        Index("ix_transactions_user_review", "user_id", "user_category", "ml_confidence"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -27,6 +28,7 @@ class Transaction(Base):
 
     category = Column(String(100))
     user_category = Column(String(100))
+    category_source = Column(String(24), default="legacy", server_default=text("'legacy'"), nullable=False)
     subcategory = Column(String(100))
 
     pending = Column(Boolean, default=False)

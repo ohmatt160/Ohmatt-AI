@@ -66,6 +66,8 @@ def init_extensions(app=None):
     import app.models.insight
     import app.models.finance
     import app.models.integration_outbox
+    import app.models.merchant_category_rule
+    import app.models.web_push_subscription
 
     try:
         Base.metadata.create_all(bind=engine)
@@ -93,6 +95,10 @@ def ensure_runtime_columns():
                 connection.exec_driver_sql(
                     "ALTER TABLE transactions ADD COLUMN user_category VARCHAR(100)"
                 )
+            if "category_source" not in transaction_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE transactions ADD COLUMN category_source VARCHAR(24) NOT NULL DEFAULT 'legacy'"
+                )
             task_columns = {
                 row[1]
                 for row in connection.exec_driver_sql("PRAGMA table_info(tasks)").fetchall()
@@ -105,6 +111,9 @@ def ensure_runtime_columns():
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS user_category VARCHAR(100)"
         )
         connection.exec_driver_sql(
+            "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS category_source VARCHAR(24) NOT NULL DEFAULT 'legacy'"
+        )
+        connection.exec_driver_sql(
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id)"
         )
 
@@ -115,6 +124,7 @@ def ensure_performance_indexes():
         "CREATE INDEX IF NOT EXISTS ix_transactions_user_date ON transactions (user_id, date)",
         "CREATE INDEX IF NOT EXISTS ix_transactions_user_category_date ON transactions (user_id, category, date)",
         "CREATE INDEX IF NOT EXISTS ix_transactions_user_account_date ON transactions (user_id, account_id, date)",
+        "CREATE INDEX IF NOT EXISTS ix_transactions_user_review ON transactions (user_id, user_category, ml_confidence)",
         "CREATE INDEX IF NOT EXISTS ix_messages_receiver_read_time ON messages (receiver_id, is_read, timestamp)",
         "CREATE INDEX IF NOT EXISTS ix_messages_sender_time ON messages (sender_id, timestamp)",
         "CREATE INDEX IF NOT EXISTS ix_insights_user_created ON insights (user_id, created_at)",

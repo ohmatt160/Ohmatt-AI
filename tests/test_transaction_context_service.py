@@ -27,7 +27,9 @@ def test_context_covers_complete_user_ledger_and_excludes_other_users():
                 description VARCHAR(500),
                 amount FLOAT,
                 category VARCHAR(100),
-                user_category VARCHAR(100)
+                user_category VARCHAR(100),
+                category_source VARCHAR(24),
+                ml_confidence FLOAT
             )
         """))
         start = datetime(2025, 1, 1)
@@ -62,6 +64,8 @@ def test_context_covers_complete_user_ledger_and_excludes_other_users():
 
     assert "all 75 transactions" in context
     assert "Food: 75 transactions" in context
+    assert "Category evidence counts" in context
+    assert "category_evidence=legacy" in context
     assert "HiddenMerchant" in context
     assert "Other User Secret" not in context
     assert "99999" not in context
