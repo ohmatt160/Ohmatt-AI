@@ -39,6 +39,7 @@ class BankAccountResponse(BaseModel):
     balance_current: Optional[float]
     balance_supported: bool
     sync_supported: bool
+    sync_status: Optional[str] = None
     currency: str
     status: str
 

@@ -109,6 +109,10 @@ class Settings(BaseSettings):
     MONO_PUBLIC_KEY: Optional[str] = Field(default=None, env="MONO_PUBLIC_KEY")
     MONO_BASE_URL: str = Field(default="https://api.withmono.com", env="MONO_BASE_URL")
     MONO_WEBHOOK_SECRET: Optional[str] = Field(default=None, env="MONO_WEBHOOK_SECRET")
+    MONO_APP_ID: Optional[str] = Field(default=None, env="MONO_APP_ID")
+    MONO_AUTO_SYNC_INTERVAL_MINUTES: int = Field(default=60, ge=5, le=1440, env="MONO_AUTO_SYNC_INTERVAL_MINUTES")
+    MONO_SYNC_WORKER_INTERVAL_SECONDS: int = Field(default=15, ge=5, le=120, env="MONO_SYNC_WORKER_INTERVAL_SECONDS")
+    BANK_TOKEN_ENCRYPTION_KEY: Optional[str] = Field(default=None, env="BANK_TOKEN_ENCRYPTION_KEY")
     
     # TrueLayer Configuration (Europe)
     TRUELAYER_ENABLED: bool = Field(default=False, env="TRUELAYER_ENABLED")
@@ -194,6 +198,8 @@ class Settings(BaseSettings):
                 raise ValueError("BOOTSTRAP_ADMIN_PASSWORD is required when BOOTSTRAP_ADMIN_EMAIL is set")
             if self.AUTH_COOKIE_SAMESITE.lower() == "none" and not self.AUTH_COOKIE_SECURE:
                 raise ValueError("AUTH_COOKIE_SECURE must be true when AUTH_COOKIE_SAMESITE=none")
+            if self.MONO_ENABLED and not all((self.MONO_SECRET_KEY, self.MONO_PUBLIC_KEY, self.MONO_WEBHOOK_SECRET, self.BANK_TOKEN_ENCRYPTION_KEY)):
+                raise ValueError("Mono secret/public/webhook keys and BANK_TOKEN_ENCRYPTION_KEY are required when Mono is enabled")
             if self.DB_POOL_SIZE < 1 or self.DB_MAX_OVERFLOW < 0:
                 raise ValueError("Database pool settings are invalid")
             if self.GROQ_API_KEY and not self.GROQ_BASE_URL.startswith("https://"):

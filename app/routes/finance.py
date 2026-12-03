@@ -94,6 +94,7 @@ def serialize_dashboard_connection(connection: BankConnection) -> dict:
         "institution_name": connection.institution_name,
         "is_active": bool(connection.is_active),
         "sync_supported": bool(connection.access_token),
+        "sync_status": connection.sync_status or "pending",
         "last_sync": connection.last_sync.isoformat() if connection.last_sync else None,
         "created_at": connection.created_at.isoformat() if connection.created_at else None,
     }

@@ -6,11 +6,14 @@ import hashlib, hmac, json
 from app.extensions import get_db
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.models.mono_webhook_event import MonoWebhookEvent
+from sqlalchemy.exc import IntegrityError
 from app.services.ai_service import ai_service
 from app.config import settings
 from app.utils.i18n import user_currency
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
+MONO_WEBHOOK_MAX_BYTES = 64 * 1024
 
 
 def _decode_json_object(body: bytes) -> dict:
@@ -21,6 +24,101 @@ def _decode_json_object(body: bytes) -> dict:
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Invalid webhook payload")
     return payload
+
+
+def parse_mono_webhook(payload: dict, raw_body: bytes) -> dict | None:
+    """Extract only sync metadata; do not persist Mono's PII-rich webhook body."""
+    event_type = payload.get("event")
+    if event_type not in {
+        "mono.events.account_connected",
+        "mono.events.account_updated",
+        "mono.events.account_unlinked",
+    }:
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
+
+    account = data.get("account")
+    if event_type in {"mono.events.account_updated", "mono.events.account_unlinked"} and isinstance(account, dict):
+        account_id = account.get("_id") or account.get("id") or data.get("id")
+    else:
+        account_id = data.get("id")
+    if not isinstance(account_id, (str, int)) or not str(account_id).strip():
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
+    account_id = str(account_id).strip()
+    if len(account_id) > 100:
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
+
+    meta = data.get("meta") or {}
+    if not isinstance(meta, dict):
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
+    account_app = account.get("app") if isinstance(account, dict) else None
+    app_id = data.get("app") or account_app or payload.get("app")
+    event_id = payload.get("event_id")
+    if not isinstance(event_id, (str, int)) or not str(event_id).strip():
+        event_id = hashlib.sha256(raw_body).hexdigest()
+    elif len(str(event_id)) > 200:
+        event_id = hashlib.sha256(str(event_id).encode("utf-8")).hexdigest()
+
+    retrieved_data = meta.get("retrieved_data")
+    if not isinstance(retrieved_data, list):
+        retrieved_data = []
+    return {
+        "event_id": str(event_id)[:200],
+        "event_type": event_type,
+        "account_id": account_id,
+        "app_id": str(app_id)[:100] if app_id else None,
+        "data_status": str(meta.get("data_status") or "").upper()[:32] or None,
+        "sync_status": str(meta.get("sync_status") or "").upper()[:40] or None,
+        "has_new_data": meta.get("has_new_data") if isinstance(meta.get("has_new_data"), bool) else None,
+        "retrieved_data": [str(item)[:32] for item in retrieved_data[:16]],
+    }
+
+
+@router.post("/mono")
+async def mono_webhook(request: Request, db: Session = Depends(get_db)):
+    """Authenticate and durably queue Mono account events for asynchronous sync."""
+    expected_secret = settings.MONO_WEBHOOK_SECRET
+    if not settings.MONO_ENABLED or not expected_secret:
+        raise HTTPException(status_code=503, detail="Webhook is not configured")
+    supplied_secret = request.headers.get("mono-webhook-secret", "")
+    if not supplied_secret or not hmac.compare_digest(supplied_secret, expected_secret):
+        raise HTTPException(status_code=401, detail="Invalid signature")
+
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MONO_WEBHOOK_MAX_BYTES:
+                raise HTTPException(status_code=413, detail="Webhook payload too large")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid content length") from exc
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > MONO_WEBHOOK_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Webhook payload too large")
+    raw_body = bytes(body)
+    if not raw_body:
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
+    payload = _decode_json_object(raw_body)
+    event = parse_mono_webhook(payload, raw_body)
+    if event is None:
+        return {"status": "ignored"}
+    if settings.MONO_APP_ID and event["app_id"] and not hmac.compare_digest(
+        settings.MONO_APP_ID, event["app_id"]
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook app")
+
+    if db.query(MonoWebhookEvent.id).filter_by(event_id=event["event_id"]).first():
+        return {"status": "duplicate"}
+    db.add(MonoWebhookEvent(**event, status="pending", available_at=datetime.utcnow()))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return {"status": "duplicate"}
+    return {"status": "accepted"}
 
 
 @router.post("/flutterwave")

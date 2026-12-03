@@ -3,6 +3,7 @@ from sqlalchemy.orm import sessionmaker, scoped_session
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.pool import NullPool
 from app.config import settings
+from sqlalchemy import text
 
 
 def normalize_database_url(url: str) -> str:
@@ -66,6 +67,7 @@ def init_extensions(app=None):
     import app.models.insight
     import app.models.finance
     import app.models.integration_outbox
+    import app.models.mono_webhook_event
     import app.models.merchant_category_rule
     import app.models.web_push_subscription
 
@@ -73,6 +75,7 @@ def init_extensions(app=None):
         Base.metadata.create_all(bind=engine)
         ensure_runtime_columns()
         ensure_performance_indexes()
+        encrypt_legacy_bank_tokens()
         print("[OK] Database tables created")
         seed_geo_records()
         bootstrap_admin_user()
@@ -105,6 +108,21 @@ def ensure_runtime_columns():
             }
             if "user_id" not in task_columns:
                 connection.exec_driver_sql("ALTER TABLE tasks ADD COLUMN user_id INTEGER")
+            bank_connection_columns = {
+                row[1]
+                for row in connection.exec_driver_sql("PRAGMA table_info(bank_connections)").fetchall()
+            }
+            if "sync_requested_at" not in bank_connection_columns:
+                connection.exec_driver_sql("ALTER TABLE bank_connections ADD COLUMN sync_requested_at DATETIME")
+            if "sync_status" not in bank_connection_columns:
+                connection.exec_driver_sql("ALTER TABLE bank_connections ADD COLUMN sync_status VARCHAR(32) NOT NULL DEFAULT 'pending'")
+            if "access_token_hash" not in bank_connection_columns:
+                connection.exec_driver_sql("ALTER TABLE bank_connections ADD COLUMN access_token_hash VARCHAR(64)")
+            if "token_encrypted" not in bank_connection_columns:
+                connection.exec_driver_sql("ALTER TABLE bank_connections ADD COLUMN token_encrypted BOOLEAN NOT NULL DEFAULT false")
+            connection.exec_driver_sql(
+                "UPDATE bank_connections SET sync_status = 'synced' WHERE last_sync IS NOT NULL AND sync_status = 'pending'"
+            )
             return
 
         connection.exec_driver_sql(
@@ -115,6 +133,21 @@ def ensure_runtime_columns():
         )
         connection.exec_driver_sql(
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id)"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE bank_connections ADD COLUMN IF NOT EXISTS sync_requested_at TIMESTAMP"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE bank_connections ADD COLUMN IF NOT EXISTS sync_status VARCHAR(32) NOT NULL DEFAULT 'pending'"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE bank_connections ADD COLUMN IF NOT EXISTS access_token_hash VARCHAR(64)"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE bank_connections ADD COLUMN IF NOT EXISTS token_encrypted BOOLEAN NOT NULL DEFAULT false"
+        )
+        connection.exec_driver_sql(
+            "UPDATE bank_connections SET sync_status = 'synced' WHERE last_sync IS NOT NULL AND sync_status = 'pending'"
         )
 
 
@@ -134,6 +167,8 @@ def ensure_performance_indexes():
         "CREATE INDEX IF NOT EXISTS ix_bank_accounts_user_active ON bank_account (user_id, is_active)",
         "CREATE INDEX IF NOT EXISTS ix_bank_accounts_connection ON bank_account (connection_id)",
         "CREATE INDEX IF NOT EXISTS ix_bank_connections_user_active ON bank_connections (user_id, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_bank_connections_mono_sync ON bank_connections (is_active, sync_status, sync_requested_at)",
+        "CREATE INDEX IF NOT EXISTS ix_bank_connections_access_token_hash ON bank_connections (access_token_hash)",
         "CREATE INDEX IF NOT EXISTS ix_bank_providers_api_name ON bank_providers (api_name)",
         "CREATE INDEX IF NOT EXISTS ix_bank_transactions_user_date ON bank_transaction (user_id, date)",
         "CREATE INDEX IF NOT EXISTS ix_bank_transactions_account_date ON bank_transaction (bank_account_id, date)",
@@ -145,6 +180,41 @@ def ensure_performance_indexes():
     with engine.begin() as connection:
         for statement in statements:
             connection.exec_driver_sql(statement)
+
+
+def encrypt_legacy_bank_tokens():
+    """Encrypt existing provider account IDs once, before serving production traffic."""
+    from app.utils.field_encryption import (
+        ENCRYPTED_PREFIX,
+        bank_token_hash,
+        decrypt_bank_token,
+        encrypt_bank_token,
+    )
+
+    if not settings.BANK_TOKEN_ENCRYPTION_KEY:
+        return
+    with engine.begin() as connection:
+        rows = connection.execute(text(
+            "SELECT id, access_token FROM bank_connections "
+            "WHERE access_token IS NOT NULL AND (token_encrypted = false OR access_token_hash IS NULL)"
+        )).fetchall()
+        for row in rows:
+            value = row.access_token
+            if value.startswith(ENCRYPTED_PREFIX):
+                plaintext = decrypt_bank_token(value)
+            else:
+                plaintext = value
+            connection.execute(
+                text(
+                    "UPDATE bank_connections SET access_token = :token, "
+                    "access_token_hash = :token_hash, token_encrypted = true WHERE id = :id"
+                ),
+                {
+                    "token": encrypt_bank_token(plaintext),
+                    "token_hash": bank_token_hash(plaintext),
+                    "id": row.id,
+                },
+            )
 
 
 def seed_geo_records():

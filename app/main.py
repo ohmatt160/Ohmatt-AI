@@ -13,6 +13,7 @@ from app.config import settings
 from app.extensions import init_extensions, engine, Base
 from app.middleware.security import SecurityMiddleware
 from app.services.integration_outbox_service import run_outbox_worker
+from app.services.mono_sync_service import run_mono_sync_worker
 from app.utils.errors import safe_server_error_response, safe_validation_response
 
 logger = logging.getLogger("ohmatt.api")
@@ -33,14 +34,21 @@ async def lifespan(app: FastAPI):
     init_extensions(app)
     outbox_stop = asyncio.Event()
     outbox_task = None
+    mono_stop = asyncio.Event()
+    mono_task = None
     if settings.OHMATTOS_ENABLED:
         outbox_task = asyncio.create_task(run_outbox_worker(outbox_stop))
+    if settings.MONO_ENABLED and settings.MONO_SECRET_KEY and settings.MONO_WEBHOOK_SECRET:
+        mono_task = asyncio.create_task(run_mono_sync_worker(mono_stop))
     try:
         yield
     finally:
         outbox_stop.set()
+        mono_stop.set()
         if outbox_task:
             await outbox_task
+        if mono_task:
+            await mono_task
         print("[INFO] Shutting down...")
 
 def create_app() -> FastAPI:

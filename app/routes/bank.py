@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 import hashlib
 import logging
+from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
@@ -14,6 +15,7 @@ from app.models.country import Country
 from app.models.bank_account import BankAccount
 from app.models.bank_connection import BankConnection
 from app.models.bank_provider import BankProvider
+from app.models.mono_webhook_event import MonoWebhookEvent
 from app.models.transaction import Transaction
 from app.models.web_push_subscription import WebPushSubscription
 from app.services.merchant_category_service import CATEGORY_REVIEW_THRESHOLD, load_user_merchant_rules, normalize_merchant_key, normalize_provider_category
@@ -35,6 +37,7 @@ from app.providers import (
     provider_metadata,
 )
 from app.utils.auth import get_current_user
+from app.utils.field_encryption import bank_token_hash
 from app.utils.i18n import t, user_language
 from app.middleware.activity import log_activity
 
@@ -68,7 +71,10 @@ def provider_is_configured(code: str, config: Optional[dict] = None) -> bool:
         "paystack": settings.PAYSTACK_ENABLED
         and bool(config.get("secret_key") or settings.PAYSTACK_SECRET_KEY),
         "mono": settings.MONO_ENABLED
-        and bool(config.get("secret_key") or settings.MONO_SECRET_KEY),
+        and bool(settings.MONO_SECRET_KEY)
+        and bool(settings.MONO_PUBLIC_KEY)
+        and bool(settings.MONO_WEBHOOK_SECRET)
+        and bool(settings.BANK_TOKEN_ENCRYPTION_KEY),
         "plaid": bool(
             (config.get("client_id") or settings.PLAID_CLIENT_ID)
             and (config.get("secret") or settings.PLAID_SECRET)
@@ -145,9 +151,9 @@ def get_provider_instance(provider: BankProvider, default_currency: str = "USD")
             **config,
             "name": provider.name,
             "api_name": provider.api_name,
-            "secret_key": config.get("secret_key") or settings.MONO_SECRET_KEY,
-            "public_key": config.get("public_key") or settings.MONO_PUBLIC_KEY,
-            "base_url": config.get("base_url") or settings.MONO_BASE_URL,
+            "secret_key": settings.MONO_SECRET_KEY,
+            "public_key": settings.MONO_PUBLIC_KEY,
+            "base_url": settings.MONO_BASE_URL,
         })
 
     raise HTTPException(400, f"Unsupported banking provider '{api_name}'")
@@ -375,6 +381,7 @@ def serialize_connection(connection: BankConnection):
         "accountMask": str(accounts[0].account_id)[-4:] if accounts else None,
         "account_count": len(accounts),
         "status": "active" if connection.is_active else "disconnected",
+        "sync_status": connection.sync_status or "pending",
         "sync_supported": bool(connection.access_token),
         "last_sync": connection.last_sync.isoformat() if connection.last_sync else None,
         "created_at": connection.created_at.isoformat() if connection.created_at else None,
@@ -398,6 +405,7 @@ def serialize_account(account: BankAccount):
         "balance_current": account.balance_current if balance_supported else None,
         "balance_supported": balance_supported,
         "sync_supported": bool(account.connection and account.connection.access_token),
+        "sync_status": account.connection.sync_status if account.connection else None,
         "currency": account.currency or "USD",
         "status": "active" if account.is_active else "disconnected",
     }
@@ -570,7 +578,7 @@ def exchange_bank_token(
         .filter_by(
             user_id=current_user.id,
             provider_id=provider.id,
-            access_token=access_token,
+            access_token_hash=bank_token_hash(access_token),
             is_active=True,
         )
         .first()
@@ -591,11 +599,14 @@ def exchange_bank_token(
         or data.metadata.get("institution_id")
     )
     connection.institution_name = institution_name
+    connection.sync_status = "pending"
     previous_last_sync = connection.last_sync
     db.commit()
     db.refresh(connection)
 
     try:
+        if provider.api_name == "mono":
+            provider_client.realtime_enabled = False
         accounts_data = provider_client.get_accounts(access_token)
         synced_accounts = upsert_provider_accounts(db, current_user, connection, accounts_data)
         transaction_count, _new_review_count = sync_provider_transactions(
@@ -607,9 +618,27 @@ def exchange_bank_token(
             full_history=True,
         )
         connection.last_sync = datetime.utcnow()
+        connection.sync_requested_at = connection.last_sync
+        connection.sync_status = "synced"
         db.commit()
     except RuntimeError as exc:
         connection.last_sync = previous_last_sync
+        if provider.api_name == "mono":
+            connection.sync_status = "pending"
+            connection.sync_requested_at = None
+            db.commit()
+            db.refresh(connection)
+            log_activity(
+                db,
+                request,
+                current_user.id,
+                "bank_connection_complete",
+                entity_type="bank_connection",
+                entity_id=connection.id,
+                description=f"Connected {connection.institution_name}; initial sync pending",
+                metadata={"provider": provider.api_name, "sync_status": "pending"},
+            )
+            return serialize_connection(connection)
         db.commit()
         raise HTTPException(502, "Bank data is not ready yet; retry sync shortly") from exc
     db.refresh(connection)
@@ -758,7 +787,23 @@ def disconnect_bank(
     ).first()
     if not connection:
         raise HTTPException(404, "Connection not found")
+    mono_revocation_queued = bool(
+        connection.provider
+        and connection.provider.api_name.lower() == "mono"
+        and connection.access_token
+    )
+    if mono_revocation_queued:
+        db.add(MonoWebhookEvent(
+            event_id=f"unlink:{connection.id}:{uuid4().hex}",
+            event_type="internal.account_unlink",
+            account_id=connection.access_token,
+            connection_id=connection.id,
+            status="pending",
+            available_at=datetime.utcnow(),
+            retrieved_data=[],
+        ))
     connection.is_active = False
+    connection.sync_status = "disconnected"
     for account in connection.accounts:
         account.is_active = False
     db.commit()
@@ -770,7 +815,10 @@ def disconnect_bank(
         entity_id=connection.id,
         description=f"Disconnected {connection.institution_name}",
     )
-    return {"message": t("bank_disconnected", lang=user_language(current_user))}
+    return {
+        "message": t("bank_disconnected", lang=user_language(current_user)),
+        "provider_revocation_pending": mono_revocation_queued,
+    }
 
 
 @router.post("/connections/{connection_id}/sync")
@@ -793,6 +841,19 @@ def sync_connection(
         )
 
     provider_client = get_provider_instance(connection.provider, user_default_currency(db, current_user))
+    if connection.provider.api_name.lower() == "mono":
+        try:
+            connection.sync_requested_at = datetime.utcnow()
+            connection.sync_status = "syncing"
+            db.commit()
+            provider_client.request_realtime_sync(connection.access_token)
+        except RuntimeError as exc:
+            connection.sync_status = "error"
+            db.commit()
+            raise HTTPException(502, "Mono could not start a refresh; please try again later") from exc
+        db.refresh(connection)
+        return {**serialize_connection(connection), "transactions_synced": 0, "sync_queued": True}
+
     try:
         accounts_data = provider_client.get_accounts(connection.access_token)
         synced_accounts = upsert_provider_accounts(db, current_user, connection, accounts_data)
@@ -806,6 +867,8 @@ def sync_connection(
     except RuntimeError as exc:
         raise HTTPException(502, "Bank data sync failed; the sync was not marked complete") from exc
     connection.last_sync = datetime.utcnow()
+    connection.sync_requested_at = connection.last_sync
+    connection.sync_status = "synced"
     db.commit()
     db.refresh(connection)
     preferences = dict(current_user.preferences or {})

@@ -2,11 +2,19 @@
 from typing import Dict, Any, List, Optional
 import logging
 import requests
+import secrets
 from datetime import datetime
+from datetime import timedelta
 
 from app.providers.base_provider import BankingProvider
 
 logger = logging.getLogger(__name__)
+
+
+class MonoAPIError(RuntimeError):
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Mono API request failed ({status_code})")
 
 
 class MonoProvider(BankingProvider):
@@ -20,6 +28,7 @@ class MonoProvider(BankingProvider):
         self.default_currency = (config.get('default_currency') or 'USD').upper()
         self.session = config.get('session') or requests.Session()
         self.timeout = config.get('timeout', (5, 30))
+        self.realtime_enabled = config.get('realtime_enabled', True)
 
         self.headers = {
             'Accept': 'application/json',
@@ -28,16 +37,20 @@ class MonoProvider(BankingProvider):
         }
 
     def _request_json(self, method: str, path: str, **kwargs) -> Dict[str, Any]:
-        response = self.session.request(
-            method,
-            f"{self.base_url.rstrip('/')}/{path.lstrip('/')}",
-            headers=kwargs.pop('headers', self.headers),
-            timeout=self.timeout,
-            **kwargs,
-        )
+        try:
+            response = self.session.request(
+                method,
+                f"{self.base_url.rstrip('/')}/{path.lstrip('/')}",
+                headers=kwargs.pop('headers', self.headers),
+                timeout=self.timeout,
+                **kwargs,
+            )
+        except requests.RequestException as exc:
+            logger.warning("Mono request unavailable endpoint=%s", path)
+            raise RuntimeError("Mono API is temporarily unavailable") from exc
         if response.status_code >= 400:
             logger.warning("Mono request failed endpoint=%s status=%s", path, response.status_code)
-            raise RuntimeError(f"Mono API request failed ({response.status_code})")
+            raise MonoAPIError(response.status_code)
         try:
             payload = response.json()
         except ValueError as exc:
@@ -46,14 +59,46 @@ class MonoProvider(BankingProvider):
             raise RuntimeError("Mono returned an invalid response")
         return payload
 
+    def _data_headers(self, realtime: Optional[bool] = None) -> Dict[str, str]:
+        headers = dict(self.headers)
+        if self.realtime_enabled if realtime is None else realtime:
+            headers['x-realtime'] = 'true'
+        return headers
+
+    def request_realtime_sync(self, account_id: str) -> None:
+        """Ask Mono to refresh recent account data; completion arrives by webhook."""
+        end_date = datetime.utcnow().date()
+        start_date = end_date - timedelta(days=30)
+        self._request_json(
+            'GET',
+            f'/v2/accounts/{account_id}/transactions',
+            headers=self._data_headers(realtime=True),
+            params={
+                'start': start_date.isoformat(),
+                'end': end_date.isoformat(),
+                'limit': 1,
+                'page': 1,
+            },
+        )
+
+    def unlink_account(self, account_id: str) -> None:
+        """Revoke Mono access for a connected account."""
+        try:
+            self._request_json('POST', f'/v2/accounts/{account_id}/unlink')
+        except MonoAPIError as exc:
+            if exc.status_code != 404:
+                raise
+
     def create_link_token(self, user_id: str, country_code: str) -> Dict[str, Any]:
         """Create Mono connection link"""
+        if not self.public_key:
+            raise RuntimeError("Mono Connect public key is not configured")
         return {
             'provider': 'mono',
             'method': 'direct_connection',
             'country': country_code,
             'public_key': self.public_key,
-            'reference': f"ohmatt-{user_id}-{int(datetime.utcnow().timestamp())}",
+            'reference': f"ohmatt-{secrets.token_urlsafe(24)}",
             'instructions': 'Use Mono Connect widget to link bank account'
         }
 
@@ -75,8 +120,9 @@ class MonoProvider(BankingProvider):
 
     def get_accounts(self, access_token: str) -> List[Dict[str, Any]]:
         """Get user's bank accounts from Mono"""
-        headers = {**self.headers, 'x-real-time': 'true'}
-        data = self._request_json('GET', f'/v2/accounts/{access_token}', headers=headers)
+        data = self._request_json(
+            'GET', f'/v2/accounts/{access_token}', headers=self._data_headers()
+        )
         meta = data.get('meta') or {}
         if meta.get('data_status') in {'FAILED', 'UNAVAILABLE'}:
             raise RuntimeError("Bank account data is unavailable")
@@ -114,7 +160,7 @@ class MonoProvider(BankingProvider):
         page = 1
         seen_pages = set()
         seen_page_signatures = set()
-        headers = {**self.headers, 'x-real-time': 'true'}
+        headers = self._data_headers()
         while page not in seen_pages:
             seen_pages.add(page)
             payload = self._request_json(
