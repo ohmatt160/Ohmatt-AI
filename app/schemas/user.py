@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
 from typing import Any, Dict, Optional
 from datetime import datetime
 
@@ -30,11 +30,19 @@ class UserCreate(BaseModel):
     full_name: Optional[str] = Field(None)
     username: Optional[str] = Field(None)
     country: str = Field(..., min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$")
-    city: Optional[str] = Field(None)
+    city: str = Field(..., min_length=2, max_length=100)
     currency: Optional[str] = Field("USD")
     timezone: Optional[str] = Field("UTC")
     country_id: Optional[str] = Field(None)
     language_id: Optional[str] = Field(None)
+
+    @field_validator("city")
+    @classmethod
+    def validate_city(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 2:
+            raise ValueError("Enter your city")
+        return normalized
 
 
 class UserLogin(BaseModel):
@@ -49,6 +57,7 @@ class UserResponse(BaseModel):
     country_id: Optional[str] = None  # Can be string or int
     language_id: Optional[str] = None
     timezone: Optional[str] = None
+    city: Optional[str] = None
     preferences: Dict[str, Any] = Field(default_factory=dict)
     is_admin: bool = False
     is_verified: bool = False

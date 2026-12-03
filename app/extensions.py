@@ -90,6 +90,12 @@ def init_extensions(app=None):
 def ensure_runtime_columns():
     with engine.begin() as connection:
         if database_url.startswith("sqlite"):
+            user_columns = {
+                row[1]
+                for row in connection.exec_driver_sql("PRAGMA table_info(users)").fetchall()
+            }
+            if "city" not in user_columns:
+                connection.exec_driver_sql("ALTER TABLE users ADD COLUMN city VARCHAR(100)")
             transaction_columns = {
                 row[1]
                 for row in connection.exec_driver_sql("PRAGMA table_info(transactions)").fetchall()
@@ -127,6 +133,9 @@ def ensure_runtime_columns():
 
         connection.exec_driver_sql(
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS user_category VARCHAR(100)"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS city VARCHAR(100)"
         )
         connection.exec_driver_sql(
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS category_source VARCHAR(24) NOT NULL DEFAULT 'legacy'"

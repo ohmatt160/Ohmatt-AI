@@ -48,6 +48,7 @@ class UserService:
         user = User(
             username=username,
             email=email,
+            city=user_data.city,
             country_id=country.id if country else None,
             language_id=language.id if language else None,
             timezone=country.timezone or user_data.timezone or "UTC",

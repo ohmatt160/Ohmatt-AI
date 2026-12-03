@@ -22,20 +22,26 @@ def test_profile_country_rejects_country_name():
 
 def test_registration_requires_iso_country_code():
     with pytest.raises(ValidationError):
-        UserCreate(email="new@example.com", password="StrongPass123")
+        UserCreate(email="new@example.com", password="StrongPass123", city="Lagos")
 
     user = UserCreate(
         email="new@example.com",
         password="StrongPass123",
         country="ng",
+        city="Lagos",
     )
     assert user.country == "ng"
+    assert user.city == "Lagos"
+
+    with pytest.raises(ValidationError):
+        UserCreate(email="new@example.com", password="StrongPass123", country="ng", city=" ")
 
     with pytest.raises(ValidationError):
         UserCreate(
             email="new@example.com",
             password="StrongPass123",
             country="Nigeria",
+            city="Lagos",
         )
 
 
@@ -54,6 +60,11 @@ def test_registration_uses_country_currency_and_timezone(monkeypatch):
             self.password_hash = "hashed"
 
     monkeypatch.setattr("app.services.user_service.User", FakeUser)
+    monkeypatch.setattr(settings, "MONO_ENABLED", True)
+    monkeypatch.setattr(settings, "MONO_SECRET_KEY", "secret")
+    monkeypatch.setattr(settings, "MONO_PUBLIC_KEY", "public")
+    monkeypatch.setattr(settings, "MONO_WEBHOOK_SECRET", "webhook")
+    monkeypatch.setattr(settings, "BANK_TOKEN_ENCRYPTION_KEY", "encryption")
 
     class Query:
         def __init__(self, model):
@@ -86,6 +97,7 @@ def test_registration_uses_country_currency_and_timezone(monkeypatch):
         email="new@example.com",
         password="StrongPass123",
         country="ng",
+        city="  Lagos  ",
         currency="USD",
         timezone="UTC",
     )
@@ -95,6 +107,7 @@ def test_registration_uses_country_currency_and_timezone(monkeypatch):
     assert created.country_id == 10
     assert created.timezone == "Africa/Lagos"
     assert created.preferences["currency"] == "NGN"
+    assert created.city == "Lagos"
     assert created.is_verified is False
 
     monkeypatch.setattr(settings, "EMAIL_VERIFICATION_REQUIRED", False)

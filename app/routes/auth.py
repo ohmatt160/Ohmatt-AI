@@ -66,6 +66,7 @@ def serialize_user(user: User) -> dict:
         "country_id": str(user.country_id) if user.country_id is not None else None,
         "language_id": str(user.language_id) if user.language_id is not None else None,
         "timezone": user.timezone,
+        "city": user.city,
         "preferences": preferences,
         "is_admin": user.is_admin,
         "is_verified": user.is_verified,

@@ -21,6 +21,7 @@ class User(Base):
     db_name = Column(String(100), unique=True)
 
     country_id = Column(Integer, ForeignKey('countries.id'))
+    city = Column(String(100))
     continent_id = Column(Integer, ForeignKey('continents.id'))
     language_id = Column(Integer, ForeignKey('languages.id'))
     timezone = Column(String(50), default='UTC')
