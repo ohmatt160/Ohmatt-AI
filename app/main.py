@@ -38,7 +38,13 @@ async def lifespan(app: FastAPI):
     mono_task = None
     if settings.OHMATTOS_ENABLED:
         outbox_task = asyncio.create_task(run_outbox_worker(outbox_stop))
-    if settings.MONO_ENABLED and settings.MONO_SECRET_KEY and settings.MONO_WEBHOOK_SECRET:
+    if all((
+        settings.MONO_ENABLED,
+        settings.MONO_SECRET_KEY,
+        settings.MONO_PUBLIC_KEY,
+        settings.MONO_WEBHOOK_SECRET,
+        settings.BANK_TOKEN_ENCRYPTION_KEY,
+    )):
         mono_task = asyncio.create_task(run_mono_sync_worker(mono_stop))
     try:
         yield

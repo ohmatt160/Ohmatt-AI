@@ -198,8 +198,6 @@ class Settings(BaseSettings):
                 raise ValueError("BOOTSTRAP_ADMIN_PASSWORD is required when BOOTSTRAP_ADMIN_EMAIL is set")
             if self.AUTH_COOKIE_SAMESITE.lower() == "none" and not self.AUTH_COOKIE_SECURE:
                 raise ValueError("AUTH_COOKIE_SECURE must be true when AUTH_COOKIE_SAMESITE=none")
-            if self.MONO_ENABLED and not all((self.MONO_SECRET_KEY, self.MONO_PUBLIC_KEY, self.MONO_WEBHOOK_SECRET, self.BANK_TOKEN_ENCRYPTION_KEY)):
-                raise ValueError("Mono secret/public/webhook keys and BANK_TOKEN_ENCRYPTION_KEY are required when Mono is enabled")
             if self.DB_POOL_SIZE < 1 or self.DB_MAX_OVERFLOW < 0:
                 raise ValueError("Database pool settings are invalid")
             if self.GROQ_API_KEY and not self.GROQ_BASE_URL.startswith("https://"):

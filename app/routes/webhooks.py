@@ -80,7 +80,13 @@ def parse_mono_webhook(payload: dict, raw_body: bytes) -> dict | None:
 async def mono_webhook(request: Request, db: Session = Depends(get_db)):
     """Authenticate and durably queue Mono account events for asynchronous sync."""
     expected_secret = settings.MONO_WEBHOOK_SECRET
-    if not settings.MONO_ENABLED or not expected_secret:
+    if not all((
+        settings.MONO_ENABLED,
+        settings.MONO_SECRET_KEY,
+        settings.MONO_PUBLIC_KEY,
+        expected_secret,
+        settings.BANK_TOKEN_ENCRYPTION_KEY,
+    )):
         raise HTTPException(status_code=503, detail="Webhook is not configured")
     supplied_secret = request.headers.get("mono-webhook-secret", "")
     if not supplied_secret or not hmac.compare_digest(supplied_secret, expected_secret):
