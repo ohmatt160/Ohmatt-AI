@@ -41,6 +41,7 @@ from app.models.blacklist import Blacklist
 from app.models.session import UserSession
 from app.schemas.user import LoginRequest
 from app.middleware.activity import log_activity
+from app.services.banking_availability import supports_financial_data
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = logging.getLogger("ohmatt.auth")
@@ -703,6 +704,8 @@ def update_profile(
                 raise HTTPException(400, "Invalid country") from exc
         if not country:
             raise HTTPException(400, "Invalid country")
+        if not supports_financial_data(country.code):
+            raise HTTPException(422, "Bank connection is not available in the selected country yet")
         current_user.country_id = country.id
         current_user.timezone = country.timezone or current_user.timezone
         preferences["currency"] = country.currency or preferences.get("currency", "USD")

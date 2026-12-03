@@ -9,6 +9,7 @@ from app.utils.auth import verify_token
 from typing import Optional
 from fastapi import HTTPException
 from app.config import settings
+from app.services.banking_availability import supports_financial_data
 
 
 class UserService:
@@ -29,6 +30,11 @@ class UserService:
         country = db.query(Country).filter(Country.code == user_data.country.upper()).first()
         if not country:
             raise HTTPException(status_code=422, detail="Select a supported country")
+        if not supports_financial_data(country.code):
+            raise HTTPException(
+                status_code=422,
+                detail="Bank connection is not available in the selected country yet",
+            )
 
         language = None
         if user_data.language_id and str(user_data.language_id).isdigit():

@@ -164,6 +164,8 @@ This is the master checklist for making Ohmatt a secure, tenant-aware, productio
 
 **Mono implementation note (2026-12-03):** The current web backend now has an authenticated, bounded webhook receiver, minimal metadata-only event persistence, duplicate suppression, retrying worker, manual/hourly refresh scheduling, account update/disconnect handling, and encrypted bank connection tokens with a legacy-row backfill. This is not the completion of every P0 below: production Mono credentials/webhook registration, a live account test, history reconciliation, reauthorization UX, key rotation, and operational monitoring remain launch gates. See `docs/MONO_LIVE_CONNECTION.md`.
 
+**Country availability (2026-12-03):** Signup and banking-country selection are restricted to markets with a fully configured live transaction-data provider, and the backend validates country changes too. Phone number remains optional/not collected unless a specific feature and consent flow justify adding it.
+
 - [ ] **App | P0** Define canonical provider-independent account, balance, and transaction schemas.
 - [ ] **App | P0** Store provider record/account IDs, source, raw reference, state, amount, currency, timestamps, and ingestion version for every transaction.
 - [ ] **App | P0** Use provider IDs, stable deduplication, and constraints so retries cannot duplicate transactions.

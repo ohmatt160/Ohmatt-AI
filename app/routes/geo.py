@@ -8,6 +8,10 @@ from app.models.continent import Continent
 from app.models.language import Language
 from app.models.user import User
 from app.services.geo_seed import seed_geo_data as seed_geo_records
+from app.services.banking_availability import (
+    financial_data_supported_country_codes,
+    financial_data_providers_for_country,
+)
 from app.utils.auth import get_current_user
 from app.utils.i18n import t
 
@@ -21,6 +25,7 @@ def list_countries(
     continent: Optional[str] = Query(None),
     language: Optional[str] = Query(None),
     plaid_supported: Optional[bool] = Query(None),
+    banking_supported: bool = Query(False),
     db: Session = Depends(get_db)
 ):
     """Get all countries with optional filtering"""
@@ -32,6 +37,8 @@ def list_countries(
         query = query.filter_by(language=language.lower())
     if plaid_supported is not None:
         query = query.filter_by(plaid_supported=plaid_supported)
+    if banking_supported:
+        query = query.filter(Country.code.in_(financial_data_supported_country_codes()))
 
     countries = query.order_by(Country.name.asc()).all()
 
@@ -82,20 +89,15 @@ def get_banking_countries(db: Session = Depends(get_db)):
     """Get countries with banking provider support"""
     countries = (
         db.query(Country)
-        .filter(
-            (Country.plaid_supported == True) | (Country.other_provider.isnot(None))
-        )
         .order_by(Country.name.asc())
         .all()
     )
 
     result = []
     for country in countries:
-        providers = []
-        if country.plaid_supported:
-            providers.append("plaid")
-        if country.other_provider:
-            providers.append(country.other_provider)
+        providers = financial_data_providers_for_country(country.code)
+        if not providers:
+            continue
 
         result.append(
             {
